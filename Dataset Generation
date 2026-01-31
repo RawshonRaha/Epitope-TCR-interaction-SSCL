@@ -1,0 +1,542 @@
+import numpy as np
+import pandas as pd
+import numpy as np
+import tensorflow as tf
+import math
+from tensorflow import keras
+from tensorflow.keras import backend as K
+from tensorflow.keras import layers
+from tensorflow.keras.layers import TextVectorization
+from tensorflow.keras.layers import *
+from tensorflow.keras.layers.experimental import preprocessing
+
+from tensorflow.keras.layers.experimental.preprocessing import StringLookup
+from tensorflow.keras.preprocessing.sequence import pad_sequences
+from keras.callbacks import ModelCheckpoint, EarlyStopping
+from tensorflow.keras.models import load_model
+import matplotlib.pyplot as plt
+from tensorflow.keras.utils import to_categorical
+from keras.layers import Dense, Dropout, GlobalAveragePooling1D, Flatten
+import pandas as pd
+from transformers import TFBertModel, BertTokenizer
+from sklearn.preprocessing import OneHotEncoder
+
+import re
+import torch
+
+tokenizer = BertTokenizer.from_pretrained("Rostlab/prot_bert", do_lower_case=False )
+model = TFBertModel.from_pretrained("Rostlab/prot_bert", from_pt=True)
+
+def VEncoderOH(givenData): 
+    return VEncoder.transform(givenData.reshape(-1, 1)).toarray()
+
+def JEncoderOH(givenData): 
+    return JEncoder.transform(givenData.reshape(-1, 1)).toarray()
+
+def MHCAEncoderOH(givenData): 
+    return MHCAEncoder.transform(givenData.reshape(-1, 1)).toarray()
+
+def idListOH(givenData): 
+    # for data padding
+    no_classes = 21    
+    
+    all_ids = ids_from_chars(tf.strings.unicode_split(givenData, 'UTF-8'))
+    
+    allIDList = []
+    for ids in all_ids:
+        allIDList.append(to_categorical(np.array(ids), num_classes=no_classes))
+    return np.array(allIDList)
+
+def idListBert(givenData, maxlen): 
+    
+    datasetWithSpace = []
+    for seq in givenData:
+        seqWithSpace = ''
+        for c in seq:
+            seqWithSpace = seqWithSpace+c+' '
+        datasetWithSpace.append((seqWithSpace))
+
+    ids = tokenizer.batch_encode_plus(datasetWithSpace, add_special_tokens=False, padding=True, return_tensors="tf")
+
+    input_ids = ids['input_ids']
+    attention_mask = ids['attention_mask']
+    embedding = model(input_ids)[0]
+
+    embedding = np.asarray(embedding)
+    attention_mask = np.asarray(attention_mask)
+
+    features = [] 
+    for seq_num in range(len(embedding)):
+        seq_len = (attention_mask[seq_num] == 1).sum()
+        seq_emd = embedding[seq_num][0:seq_len]
+        features.append(seq_emd)
+    paddedSeq = pad_sequences(features, padding='post', maxlen = maxlen, dtype='float32')
+    
+    return paddedSeq
+
+
+def getFoldedData(valid, test, channels):
+    
+    xTrainEpitope = []    
+    
+    for foldNo in range(10):
+        
+        retrivedCDR3 = np.array(np.char.split(foldedDataCDR3Seq[foldNo], '#'))
+        retrivedEp = np.array(np.char.split(foldedDataEpitopeSeq[foldNo], '#'))
+        
+        retrivedArrayCDR3 = np.empty([1,3])
+        for val in retrivedCDR3:
+            retrivedArrayCDR3 = np.append(retrivedArrayCDR3, [np.array(val)], axis=0)
+            
+        retrivedArrayCDR3 = retrivedArrayCDR3[1:]
+        CDR3 = retrivedArrayCDR3[:,0]
+        V = retrivedArrayCDR3[:,1]
+        J = retrivedArrayCDR3[:,2]
+                
+        
+        retrivedArrayEp = np.empty([1,2])
+        for val in retrivedEp:
+            retrivedArrayEp = np.append(retrivedArrayEp, [np.array(val)], axis=0)
+
+        retrivedArrayEp = retrivedArrayEp[1:]
+        Ep = retrivedArrayEp[:,0]
+        MHCA = retrivedArrayEp[:,1]
+                
+        
+        if foldNo==valid:
+            xValidEpitope = seqToPhy(np.array(Ep), 'e', 13) 
+            xValidCDR3 = seqToPhy(np.array(CDR3), 'c', 20)
+                        
+            xValidEpitopeSeqOH = idListOH(np.array(np.char.ljust(Ep, 13)))
+            xValidCDR3SeqOH = idListOH(np.array(np.char.ljust(CDR3, 20)))
+            xValidEpitopeSeqBert = idListBert(np.array(Ep), maxlen = 13)
+            xValidCDR3SeqBert = idListBert(np.array(CDR3), maxlen = 20)
+            yValid = np.array(foldedDataTarget[foldNo])
+            VValid = VEncoderOH(np.array(V))
+            JValid = JEncoderOH(np.array(J))
+            MHCAValid = MHCAEncoderOH(np.array(MHCA))
+            
+            
+        elif foldNo==test:
+            
+            xTestEpitope = seqToPhy(np.array(Ep), 'e', 13) 
+            xTestCDR3 = seqToPhy(np.array(CDR3), 'e', 20)
+            xTestEpitopeSeqOH = idListOH(np.array(np.char.ljust(Ep, 13)))
+            xTestCDR3SeqOH = idListOH(np.array(np.char.ljust(CDR3, 20)))
+            xTestEpitopeSeqBert = idListBert(np.array(Ep), maxlen = 13)
+            xTestCDR3SeqBert = idListBert(np.array(CDR3), maxlen = 20)
+            yTest = np.array(foldedDataTarget[foldNo])
+            VTest = VEncoderOH(np.array(V))
+            JTest = JEncoderOH(np.array(J))
+            MHCATest = MHCAEncoderOH(np.array(MHCA))
+            
+            
+
+        else:
+            if (np.array_equal(xTrainEpitope,[])):               
+                
+                xTrainEpitope = seqToPhy(np.array(Ep), 'e', 13) 
+                xTrainCDR3 = seqToPhy(np.array(CDR3), 'e', 20)
+                xTrainEpitopeSeqOH = idListOH(np.array(np.char.ljust(Ep, 13)))
+                xTrainCDR3SeqOH = idListOH(np.array(np.char.ljust(CDR3, 20)))
+                xTrainEpitopeSeqBert = idListBert(np.array(Ep), maxlen = 13)
+                xTrainCDR3SeqBert = idListBert(np.array(CDR3), maxlen = 20)
+                yTrain = np.array(foldedDataTarget[foldNo])
+                VTrain = VEncoderOH(np.array(V))
+                JTrain = JEncoderOH(np.array(J))
+                MHCATrain = MHCAEncoderOH(np.array(MHCA))
+                
+                
+            else:
+                print('fffffffffffffff ',Ep, CDR3, V,J,MHCA)
+                
+                xTrainEpitope = np.concatenate((xTrainEpitope, seqToPhy(np.array(Ep), 'e', 13)))
+                xTrainCDR3 = np.concatenate((xTrainCDR3, seqToPhy(np.array(CDR3), 'e', 20)))
+                xTrainEpitopeSeqOH = np.concatenate((xTrainEpitopeSeqOH, idListOH(np.array(np.char.ljust(Ep, 13)))))
+                xTrainCDR3SeqOH = np.concatenate((xTrainCDR3SeqOH, idListOH(np.array(np.char.ljust(CDR3, 20)))))
+                xTrainEpitopeSeqBert = np.concatenate((xTrainEpitopeSeqBert, idListBert(np.array(Ep), maxlen = 13)))
+                xTrainCDR3SeqBert = np.concatenate((xTrainCDR3SeqBert, idListBert(np.array(CDR3), maxlen = 20)))
+                yTrain = np.concatenate((yTrain, np.array(foldedDataTarget[foldNo])))
+                VTrain = np.concatenate((VTrain, VEncoderOH(np.array(V))))
+                JTrain = np.concatenate((JTrain, JEncoderOH(np.array(J))))
+                MHCATrain = np.concatenate((MHCATrain, MHCAEncoderOH(np.array(MHCA))))
+                
+        
+     
+    return xTrainEpitope, xValidEpitope, xTestEpitope, xTrainCDR3, xValidCDR3, xTestCDR3, xTrainEpitopeSeqOH, xValidEpitopeSeqOH, xTestEpitopeSeqOH, xTrainCDR3SeqOH, xValidCDR3SeqOH, xTestCDR3SeqOH, xTrainEpitopeSeqBert, xValidEpitopeSeqBert, xTestEpitopeSeqBert, xTrainCDR3SeqBert, xValidCDR3SeqBert, xTestCDR3SeqBert, yTrain, yValid, yTest, VTrain, VValid, VTest, JTrain, JValid, JTest, MHCATrain, MHCAValid, MHCATest 
+  
+ 
+# read data from the TSV file to read_csv() function with tab separator
+rawData = pd.read_csv('McPAS-TCR.csv')
+
+#save cdr3 epitope pairs and individual sequences in numpy array
+CDR3EpitopePairArray = rawData[['CDR3.beta.aa','Epitope.peptide','TRBV','TRBJ','MHC']].to_numpy().astype(str)
+CDR3EpitopePairArray = CDR3EpitopePairArray[~np.any(CDR3EpitopePairArray == 'nan', axis=1)]
+
+print(np.shape(CDR3EpitopePairArray))
+
+CDR3EpitopePairArray = np.char.upper(CDR3EpitopePairArray)
+
+#  Define valid amino acids regex
+valid_pattern = re.compile(r'^[ACDEFGHIKLMNPQRSTVWY]+$')
+
+# Create validity masks
+cdr3_col = CDR3EpitopePairArray[:, 0]
+epitope_col = CDR3EpitopePairArray[:, 1]
+
+valid_cdr3_mask = np.array([bool(valid_pattern.match(seq)) for seq in cdr3_col])
+valid_epitope_mask = np.array([bool(valid_pattern.match(seq)) for seq in epitope_col])
+
+# Keep only rows where both sequences are valid
+combined_mask = valid_cdr3_mask & valid_epitope_mask
+CDR3EpitopePairArray = CDR3EpitopePairArray[combined_mask]
+
+print(np.shape(CDR3EpitopePairArray))
+
+epitopeSeqArray = np.array(CDR3EpitopePairArray[:,1], dtype='<U20')
+cdr3SeqArray = np.array(CDR3EpitopePairArray[:,0], dtype='<U30') 
+VSeqArray = np.array(CDR3EpitopePairArray[:,2], dtype='<U20')
+JSeqArray = np.array(CDR3EpitopePairArray[:,3], dtype='<U20')
+MHCASeqArray = np.array(CDR3EpitopePairArray[:,4], dtype='<U20')
+
+
+print(epitopeSeqArray, np.shape(epitopeSeqArray), type(epitopeSeqArray))
+print(MHCASeqArray, np.shape(MHCASeqArray), type(MHCASeqArray))
+
+
+# Identify unique Epitope, CDR3 and other sequences
+uniqueEpitope = np.unique(epitopeSeqArray)
+uniqueCDR3 = np.unique(cdr3SeqArray)
+uniqueV = np.unique(VSeqArray)
+uniqueJ = np.unique(JSeqArray)
+uniqueMHCA = np.unique(MHCASeqArray)
+
+print('Unique epitope, cdr3, v, j, mhc ', len(uniqueEpitope), len(uniqueCDR3), len(uniqueV), len(uniqueJ), len(uniqueMHCA))
+
+#Concat MHC,epitope and CDR3,V,J
+concCDR3 = np.char.add(cdr3SeqArray, '#')
+concCDR3 = np.char.add(concCDR3, VSeqArray)
+concCDR3 = np.char.add(concCDR3, '#')
+concCDR3 = np.char.add(concCDR3, JSeqArray)
+
+concEpitope = np.char.add(epitopeSeqArray, '#')
+concEpitope = np.char.add(concEpitope, MHCASeqArray)
+
+uniqueConcEpitope = np.unique(concEpitope)
+uniqueConcCDR3 = np.unique(concCDR3)
+
+np.random.shuffle(uniqueConcEpitope)
+np.random.shuffle(uniqueConcCDR3)
+
+# Initialize Interaction map 
+allTrueInteractionPair = np.zeros((uniqueConcEpitope.size,uniqueConcCDR3.size))
+
+# Generate Interaction map 
+for i,epitopeSequence in enumerate(uniqueConcEpitope):
+    uniqueCDR3CurrentEpitope = np.take(concCDR3,np.where(concEpitope==epitopeSequence))
+    allTrueInteractionPair[i,:] = (np.in1d(uniqueConcCDR3, uniqueCDR3CurrentEpitope, assume_unique=True)*1)
+
+
+uniqueVDJdb15_400Epitope = []
+trueInteractionPairVDJdb15_400 = []
+sumArray = np.sum(allTrueInteractionPair, axis=1)
+
+for i, val in enumerate(sumArray):    
+    if val>14:
+        uniqueVDJdb15_400Epitope.append(uniqueConcEpitope[i])
+        trueInteractionPairVDJdb15_400.append(allTrueInteractionPair[i,:])
+        
+uniqueConcEpitope = np.array(uniqueVDJdb15_400Epitope)  
+np.save('InteractionMapVDJdb15', trueInteractionPairVDJdb15_400)
+print('Unique Epitope ',len(uniqueVDJdb15_400Epitope), 'trueInteractionPairVDJdb15_400 ', np.shape(np.array(trueInteractionPairVDJdb15_400)))
+
+print('uniqueConcEpitope ', np.shape(uniqueConcEpitope), 'uniqueConcCDR3 ', np.shape(uniqueConcCDR3))
+
+def seqToPhy(sequences, seqType,seqSize):
+    phyArray = []
+    for sequence in sequences:
+        PhyFeature = np.zeros((seqSize,9), dtype=float)
+        length = len(sequence)
+        if (seqSize<length):
+            length = seqSize
+        
+        PhyArr = {
+            'A': [71.0788 , 0.62 , -0.5 , 2.0 , 27.5 , 8.1 , 0.046 , 1.181 , 0.007187 ],
+            'C': [103.1388 , 0.29 , -1.0 , 2.0 , 44.6 , 5.5 , 0.128 , 1.461 , -0.03661 ],
+            'D': [115.0886 , -0.9 , 3.0 , 4.0 , 40.0 , 13.0 , 0.105 , 1.587 , -0.02382 ],
+            'E': [129.1155 , -0.74 , 3.0 , 4.0 , 62.0 , 12.3 , 0.151 , 1.862 , 0.006802 ],
+            'F': [147.1766 , 1.19 , -2.5 , 2.0 , 115.5 , 5.2 , 0.29 , 2.228 , 0.037552 ],
+            'G': [57.0519 , 0.48 , 0.0 , 2.0 , 0.0 , 9.0 , 0.0 , 0.881 , 0.179052 ],
+            'H': [137.1411 , -0.4 , -0.5 , 4.0 , 79.0 , 10.4 , 0.23 , 2.025 , -0.01069 ],
+            'I': [113.1594 , 1.38 , -1.8 , 2.0 , 93.5 , 5.2 , 0.186 , 1.81 , 0.021631 ],
+            'K': [128.1741 , -1.5 , 3.0 , 2.0 , 100.0 , 11.3 , 0.219 , 2.258 , 0.017708 ],
+            'L': [113.1594 , 1.06 , -1.8 , 2.0 , 93.5 , 4.9 , 0.186 , 1.931 , 0.051672 ],
+            'M': [131.1986 , 0.64 , -1.3 , 2.0 , 94.1 , 5.7 , 0.221 , 2.034 , 0.002683 ],
+            'N': [114.1039 , -0.78 , 2.0 , 4.0 , 58.7 , 11.6 , 0.134 , 1.655 , 0.005392 ],
+            'P': [97.1167 , 0.12 , 0.0 , 2.0 , 41.9 , 8.0 , 0.131 , 1.468 , 0.239531 ],
+            'Q': [128.1307 , -0.85 , 0.2 , 4.0 , 80.7 , 10.5 , 0.18 , 1.932 , 0.049211 ],
+            'R': [156.1875 , -2.53 , 3.0 , 4.0 , 105.0 , 10.5 , 0.18 , 1.932 , 0.049211 ],
+            'S': [87.0782 , -0.18 , 0.3 , 4.0 , 29.3 , 9.2 , 0.062 , 1.298 , 0.004627 ],
+            'T': [101.1051 , -0.05 , -0.4 , 4.0 , 51.3 , 8.6 , 0.108 , 1.525 , 0.003352 ],
+            'V': [99.1326 , 1.08 , -1.5 , 2.0 , 71.5 , 5.9 , 0.14 , 1.645 , 0.057004 ],
+            'W': [186.2132 , 0.81 , -3.4 , 3.0 , 145.5 , 5.4 , 0.409 , 2.663 , 0.037977 ],
+            'Y': [163.176 , 0.26 , -2.3 , 3.0 , 117.3 , 6.2 , 0.298 , 2.368 , 0.023599 ]
+        }
+
+        for i in range(length):   
+            PhyFeature[i] = PhyArr[sequence[i]]
+        
+        phyArray.append(PhyFeature)
+
+    return phyArray 
+
+#Load all True Interaction Pair Matrix
+allTrueInteractionPair = np.load('InteractionMapVDJdb15.npy')
+
+print(sum(sum(allTrueInteractionPair)))
+
+#define cross validation folds
+crossValidationFolds = 10
+
+
+#print(samplesEachFoldAllData)
+
+positiveDatasetEpitope = []
+positiveDatasetCDR3 = []
+positiveDatasetTarget = []
+
+negativeDatasetEpitope = []
+negativeDatasetCDR3 = []
+negativeDatasetTarget = []
+
+for i in range (uniqueConcEpitope.size):
+    
+    CDR3Samples = np.nonzero(allTrueInteractionPair[i,:])[0]
+    max400 = min(CDR3Samples.size, 400)
+    CDR3PosSamples = np.random.choice(CDR3Samples, size=max400, replace=False, p=None)
+    
+    for j in  (CDR3PosSamples):
+        #print('true',i,uniqueEpitope[i],j, uniqueCDR3[j])
+        #print(np.shape(uniqueCDR3[j]), uniqueCDR3[j])
+        epitopePhyProp, CDR3PhyProp = uniqueConcEpitope [i],uniqueConcCDR3[j]
+        positiveDatasetEpitope.append(epitopePhyProp) 
+        positiveDatasetCDR3.append(CDR3PhyProp) 
+        positiveDatasetTarget = np.concatenate((positiveDatasetTarget,[1]),0)
+        
+    #identify epitopes of current group
+    
+    negativeEpitopes = np.random.choice(range(len(uniqueConcEpitope)), size=max400, replace=True, p=None)
+    
+          
+    for k in  range(negativeEpitopes.size):
+        
+        while allTrueInteractionPair[negativeEpitopes[k], CDR3Samples[k]]:
+            negativeEpitopes[k] = np.random.choice(range(len(uniqueConcEpitope)), size=1, p=None)                     
+        
+        epitopePhyProp, CDR3PhyProp = uniqueConcEpitope[negativeEpitopes[k]],uniqueConcCDR3[CDR3Samples[k]]        
+        
+        negativeDatasetEpitope.append(epitopePhyProp) 
+        negativeDatasetCDR3.append(CDR3PhyProp)
+        negativeDatasetTarget = np.concatenate((negativeDatasetTarget,[0]),0)
+        
+np.save('positiveEpitopeSeqVDJdb15_400', positiveDatasetEpitope)
+np.save('negativeEpitopeSeqVDJdb15_400', negativeDatasetEpitope)
+
+np.save('positiveCDR3SeqVDJdb15_400', positiveDatasetCDR3)
+np.save('negativeCDR3SeqVDJdb15_400', negativeDatasetCDR3)
+
+
+positiveDatasetEpitopePhy = []
+positiveDatasetCDR3Phy = []
+
+negativeDatasetEpitopePhy = []
+negativeDatasetCDR3Phy = []
+
+print(len(positiveDatasetCDR3), len (negativeDatasetCDR3), len(positiveDatasetEpitope), len(negativeDatasetEpitope))
+
+positiveDatasetEpitope = np.load('positiveEpitopeSeqVDJdb15_400.npy')
+negativeDatasetEpitope = np.load('negativeEpitopeSeqVDJdb15_400.npy')
+positiveDatasetCDR3 = np.load('positiveCDR3SeqVDJdb15_400.npy')
+negativeDatasetCDR3 = np.load('negativeCDR3SeqVDJdb15_400.npy')
+
+
+positiveDatasetEpitopePhy = []
+positiveDatasetCDR3Phy = []
+
+negativeDatasetEpitopePhy = []
+negativeDatasetCDR3Phy = []
+
+print(len(positiveDatasetCDR3), len (negativeDatasetCDR3), len(positiveDatasetEpitope), len(negativeDatasetEpitope))
+
+epitopeSeqArray = np.concatenate((positiveDatasetEpitope, negativeDatasetEpitope))
+cdr3SeqArray = np.concatenate((positiveDatasetCDR3, negativeDatasetCDR3))
+labelArray = np.concatenate((np.ones(len(positiveDatasetEpitope)), np.zeros(len(negativeDatasetEpitope))))
+
+print(np.shape(epitopeSeqArray), np.shape(cdr3SeqArray), np.shape(labelArray))
+
+uniqueCdr3SeqArray = np.unique(cdr3SeqArray)
+uniqueEpitopeSeqArray = np.unique(epitopeSeqArray)
+
+np.random.shuffle(uniqueCdr3SeqArray)
+print(len(uniqueCdr3SeqArray), len(cdr3SeqArray))
+
+SamplesPerFold = ((len(cdr3SeqArray))/10)-2
+print('SamplesPerFold', SamplesPerFold)
+
+foldedDataEpitopePhyPro = []
+foldedDataCDR3PhyPro = []
+foldedDataTarget = []
+
+foldedDataEpitopeSeq = []
+foldedDataCDR3Seq = []
+
+f=0
+fold = 1
+epPhyPro = []
+epSeq = []
+cdr3Seq = []
+cdr3PhyPro = []
+target = []
+
+for cdr3 in uniqueCdr3SeqArray:    
+    for idx, val in enumerate (cdr3SeqArray):
+        if val == cdr3:
+            f = f+1
+            epSeq.append(epitopeSeqArray[idx])
+            cdr3Seq.append(cdr3SeqArray[idx])
+            target.append(labelArray[idx])
+        
+#   Increase current fold number when samples for this fold reach maximum data per fold                   
+
+    if (f>(SamplesPerFold)):  
+
+        foldedDataTarget.append(target)
+        foldedDataEpitopeSeq.append(epSeq)
+        foldedDataCDR3Seq.append(cdr3Seq)
+        print(fold, f)            
+        f = 0
+        fold = fold + 1
+        epPhyPro = []
+        epSeq = []
+        cdr3Seq = []
+        cdr3PhyPro = []
+        target = []
+
+print('fold ', fold , f)
+
+foldedDataTarget.append(target)
+foldedDataEpitopeSeq.append(epSeq)
+foldedDataCDR3Seq.append(cdr3Seq)
+
+
+print('Fold 1 Data shape: ',np.shape(foldedDataTarget[0]),  np.shape(np.unique(foldedDataEpitopeSeq[0])), np.shape(np.unique(foldedDataCDR3Seq[0])))
+print('Fold 2 Data shape: ',np.shape(foldedDataTarget[1]),  np.shape(np.unique(foldedDataEpitopeSeq[1])), np.shape(np.unique(foldedDataCDR3Seq[1])))
+print('Fold 3 Data shape: ',np.shape(foldedDataTarget[2]),  np.shape(np.unique(foldedDataEpitopeSeq[2])), np.shape(np.unique(foldedDataCDR3Seq[2])))
+print('Unique Epitope ', np.shape(uniqueEpitopeSeqArray), 'Unique CDR3 ', np.shape(uniqueCdr3SeqArray))
+
+
+np.savez('FoldedData1', foldedDataTarget=foldedDataTarget[0], foldedDataEpitopeSeq=foldedDataEpitopeSeq[0], foldedDataCDR3Seq=foldedDataCDR3Seq[0], dtype="object")
+np.savez('FoldedData2', foldedDataTarget=foldedDataTarget[1], foldedDataEpitopeSeq=foldedDataEpitopeSeq[1], foldedDataCDR3Seq=foldedDataCDR3Seq[1], dtype="object")
+np.savez('FoldedData3', foldedDataTarget=foldedDataTarget[2], foldedDataEpitopeSeq=foldedDataEpitopeSeq[2], foldedDataCDR3Seq=foldedDataCDR3Seq[2], dtype="object")
+np.savez('FoldedData4', foldedDataTarget=foldedDataTarget[3], foldedDataEpitopeSeq=foldedDataEpitopeSeq[3], foldedDataCDR3Seq=foldedDataCDR3Seq[3], dtype="object")
+np.savez('FoldedData5', foldedDataTarget=foldedDataTarget[4], foldedDataEpitopeSeq=foldedDataEpitopeSeq[4], foldedDataCDR3Seq=foldedDataCDR3Seq[4], dtype="object")
+np.savez('FoldedData6', foldedDataTarget=foldedDataTarget[5], foldedDataEpitopeSeq=foldedDataEpitopeSeq[5], foldedDataCDR3Seq=foldedDataCDR3Seq[5], dtype="object")
+np.savez('FoldedData7', foldedDataTarget=foldedDataTarget[6], foldedDataEpitopeSeq=foldedDataEpitopeSeq[6], foldedDataCDR3Seq=foldedDataCDR3Seq[6], dtype="object")
+np.savez('FoldedData8', foldedDataTarget=foldedDataTarget[7], foldedDataEpitopeSeq=foldedDataEpitopeSeq[7], foldedDataCDR3Seq=foldedDataCDR3Seq[7], dtype="object")
+np.savez('FoldedData9', foldedDataTarget=foldedDataTarget[8], foldedDataEpitopeSeq=foldedDataEpitopeSeq[8], foldedDataCDR3Seq=foldedDataCDR3Seq[8], dtype="object")
+np.savez('FoldedData10', foldedDataTarget=foldedDataTarget[9], foldedDataEpitopeSeq=foldedDataEpitopeSeq[9], foldedDataCDR3Seq=foldedDataCDR3Seq[9], dtype="object")
+
+
+wholeText = 'ACDEFGHIKLMNPQRSTVWY'
+
+vocab = sorted(set(wholeText))
+vocabLength = len(vocab)
+print(len(vocab), vocab[0], vocab)
+
+ids_from_chars = StringLookup(vocabulary=list(vocab), mask_token=None)
+all_ids = ids_from_chars(tf.strings.unicode_split(wholeText, 'UTF-8'))
+
+chars_from_ids = StringLookup(vocabulary=list(vocab), invert=True)
+
+sss = ids_from_chars(tf.strings.unicode_split('ACDEFGHIKLMNPQRSTVWY', 'UTF-8'))
+print('all Ids in Protein sequence ', sss)
+
+enc = OneHotEncoder(handle_unknown='ignore')
+VEncoder = enc.fit(uniqueV.reshape(-1, 1))
+
+encJ = OneHotEncoder(handle_unknown='ignore')
+JEncoder = encJ.fit(uniqueJ.reshape(-1, 1))
+
+encM = OneHotEncoder(handle_unknown='ignore')
+MHCAEncoder = encM.fit(uniqueMHCA.reshape(-1, 1))
+
+
+epochs = 100  # This should be at least 30 for convergence
+channels=[0,1,2,3,4,5,6,7,8]
+epLen = 13
+cdr3Len = 20
+oneHotLen = 21
+
+print('Channels used in dataset: ', channels)
+
+print('Fold 1')
+
+xTrainEpitope, xValidEpitope, xTestEpitope, xTrainCDR3, xValidCDR3, xTestCDR3, xTrainEpitopeSeqOH, xValidEpitopeSeqOH, xTestEpitopeSeqOH, xTrainCDR3SeqOH, xValidCDR3SeqOH, xTestCDR3SeqOH, xTrainEpitopeSeqBert, xValidEpitopeSeqBert, xTestEpitopeSeqBert, xTrainCDR3SeqBert, xValidCDR3SeqBert, xTestCDR3SeqBert, yTrain, yValid, yTest, VTrain, VValid, VTest, JTrain, JValid, JTest, MHCATrain, MHCAValid, MHCATest = getFoldedData(1,2,channels)  
+np.savez('DatasetFold1', xTrainEpitope=xTrainEpitope, xValidEpitope=xValidEpitope, xTestEpitope=xTestEpitope, xTrainCDR3 =xTrainCDR3, xValidCDR3 =xValidCDR3, xTestCDR3 = xTestCDR3, xTrainEpitopeSeqOH = xTrainEpitopeSeqOH, xValidEpitopeSeqOH = xValidEpitopeSeqOH, xTestEpitopeSeqOH=xTestEpitopeSeqOH, xTrainCDR3SeqOH=xTrainCDR3SeqOH, xValidCDR3SeqOH=xValidCDR3SeqOH, xTestCDR3SeqOH=xTestCDR3SeqOH, xTrainEpitopeSeqBert=xTrainEpitopeSeqBert, xValidEpitopeSeqBert=xValidEpitopeSeqBert, xTestEpitopeSeqBert=xTestEpitopeSeqBert, xTrainCDR3SeqBert=xTrainCDR3SeqBert, xValidCDR3SeqBert = xValidCDR3SeqBert, xTestCDR3SeqBert = xTestCDR3SeqBert, yTrain = yTrain, yValid = yValid, yTest = yTest, VTrain = VTrain, VValid = VValid, VTest = VTest, JTrain = JTrain, JValid = JValid, JTest = JTest, MHCATrain = MHCATrain, MHCAValid = MHCAValid, MHCATest = MHCATest) 
+print('unique train valid test ', np.shape(np.unique(xTrainCDR3SeqOH, axis=0)), np.shape(np.unique(xValidCDR3SeqOH, axis=0)), np.shape(np.unique(xTestCDR3SeqOH, axis=0)))
+
+print('Fold 2')
+
+xTrainEpitope, xValidEpitope, xTestEpitope, xTrainCDR3, xValidCDR3, xTestCDR3, xTrainEpitopeSeqOH, xValidEpitopeSeqOH, xTestEpitopeSeqOH, xTrainCDR3SeqOH, xValidCDR3SeqOH, xTestCDR3SeqOH, xTrainEpitopeSeqBert, xValidEpitopeSeqBert, xTestEpitopeSeqBert, xTrainCDR3SeqBert, xValidCDR3SeqBert, xTestCDR3SeqBert, yTrain, yValid, yTest, VTrain, VValid, VTest, JTrain, JValid, JTest, MHCATrain, MHCAValid, MHCATest = getFoldedData(2,3,channels)  
+np.savez('DatasetFold2', xTrainEpitope=xTrainEpitope, xValidEpitope=xValidEpitope, xTestEpitope=xTestEpitope, xTrainCDR3 =xTrainCDR3, xValidCDR3 =xValidCDR3, xTestCDR3 = xTestCDR3, xTrainEpitopeSeqOH = xTrainEpitopeSeqOH, xValidEpitopeSeqOH = xValidEpitopeSeqOH, xTestEpitopeSeqOH=xTestEpitopeSeqOH, xTrainCDR3SeqOH=xTrainCDR3SeqOH, xValidCDR3SeqOH=xValidCDR3SeqOH, xTestCDR3SeqOH=xTestCDR3SeqOH, xTrainEpitopeSeqBert=xTrainEpitopeSeqBert, xValidEpitopeSeqBert=xValidEpitopeSeqBert, xTestEpitopeSeqBert=xTestEpitopeSeqBert, xTrainCDR3SeqBert=xTrainCDR3SeqBert, xValidCDR3SeqBert = xValidCDR3SeqBert, xTestCDR3SeqBert = xTestCDR3SeqBert, yTrain = yTrain, yValid = yValid, yTest = yTest, VTrain = VTrain, VValid = VValid, VTest = VTest, JTrain = JTrain, JValid = JValid, JTest = JTest, MHCATrain = MHCATrain, MHCAValid = MHCAValid, MHCATest = MHCATest) 
+print('unique train valid test ', np.shape(np.unique(xTrainCDR3SeqOH, axis=0)), np.shape(np.unique(xValidCDR3SeqOH, axis=0)), np.shape(np.unique(xTestCDR3SeqOH, axis=0)))
+
+print('Fold 3')
+
+xTrainEpitope, xValidEpitope, xTestEpitope, xTrainCDR3, xValidCDR3, xTestCDR3, xTrainEpitopeSeqOH, xValidEpitopeSeqOH, xTestEpitopeSeqOH, xTrainCDR3SeqOH, xValidCDR3SeqOH, xTestCDR3SeqOH, xTrainEpitopeSeqBert, xValidEpitopeSeqBert, xTestEpitopeSeqBert, xTrainCDR3SeqBert, xValidCDR3SeqBert, xTestCDR3SeqBert, yTrain, yValid, yTest, VTrain, VValid, VTest, JTrain, JValid, JTest, MHCATrain, MHCAValid, MHCATest = getFoldedData(3,4,channels)  
+np.savez('DatasetFold3', xTrainEpitope=xTrainEpitope, xValidEpitope=xValidEpitope, xTestEpitope=xTestEpitope, xTrainCDR3 =xTrainCDR3, xValidCDR3 =xValidCDR3, xTestCDR3 = xTestCDR3, xTrainEpitopeSeqOH = xTrainEpitopeSeqOH, xValidEpitopeSeqOH = xValidEpitopeSeqOH, xTestEpitopeSeqOH=xTestEpitopeSeqOH, xTrainCDR3SeqOH=xTrainCDR3SeqOH, xValidCDR3SeqOH=xValidCDR3SeqOH, xTestCDR3SeqOH=xTestCDR3SeqOH, xTrainEpitopeSeqBert=xTrainEpitopeSeqBert, xValidEpitopeSeqBert=xValidEpitopeSeqBert, xTestEpitopeSeqBert=xTestEpitopeSeqBert, xTrainCDR3SeqBert=xTrainCDR3SeqBert, xValidCDR3SeqBert = xValidCDR3SeqBert, xTestCDR3SeqBert = xTestCDR3SeqBert, yTrain = yTrain, yValid = yValid, yTest = yTest, VTrain = VTrain, VValid = VValid, VTest = VTest, JTrain = JTrain, JValid = JValid, JTest = JTest, MHCATrain = MHCATrain, MHCAValid = MHCAValid, MHCATest = MHCATest) 
+print('unique train valid test ', np.shape(np.unique(xTrainCDR3SeqOH, axis=0)), np.shape(np.unique(xValidCDR3SeqOH, axis=0)), np.shape(np.unique(xTestCDR3SeqOH, axis=0)))
+
+print('Fold 4')
+
+xTrainEpitope, xValidEpitope, xTestEpitope, xTrainCDR3, xValidCDR3, xTestCDR3, xTrainEpitopeSeqOH, xValidEpitopeSeqOH, xTestEpitopeSeqOH, xTrainCDR3SeqOH, xValidCDR3SeqOH, xTestCDR3SeqOH, xTrainEpitopeSeqBert, xValidEpitopeSeqBert, xTestEpitopeSeqBert, xTrainCDR3SeqBert, xValidCDR3SeqBert, xTestCDR3SeqBert, yTrain, yValid, yTest, VTrain, VValid, VTest, JTrain, JValid, JTest, MHCATrain, MHCAValid, MHCATest = getFoldedData(4,5,channels)  
+np.savez('DatasetFold4', xTrainEpitope=xTrainEpitope, xValidEpitope=xValidEpitope, xTestEpitope=xTestEpitope, xTrainCDR3 =xTrainCDR3, xValidCDR3 =xValidCDR3, xTestCDR3 = xTestCDR3, xTrainEpitopeSeqOH = xTrainEpitopeSeqOH, xValidEpitopeSeqOH = xValidEpitopeSeqOH, xTestEpitopeSeqOH=xTestEpitopeSeqOH, xTrainCDR3SeqOH=xTrainCDR3SeqOH, xValidCDR3SeqOH=xValidCDR3SeqOH, xTestCDR3SeqOH=xTestCDR3SeqOH, xTrainEpitopeSeqBert=xTrainEpitopeSeqBert, xValidEpitopeSeqBert=xValidEpitopeSeqBert, xTestEpitopeSeqBert=xTestEpitopeSeqBert, xTrainCDR3SeqBert=xTrainCDR3SeqBert, xValidCDR3SeqBert = xValidCDR3SeqBert, xTestCDR3SeqBert = xTestCDR3SeqBert, yTrain = yTrain, yValid = yValid, yTest = yTest, VTrain = VTrain, VValid = VValid, VTest = VTest, JTrain = JTrain, JValid = JValid, JTest = JTest, MHCATrain = MHCATrain, MHCAValid = MHCAValid, MHCATest = MHCATest) 
+print('unique train valid test ', np.shape(np.unique(xTrainCDR3SeqOH, axis=0)), np.shape(np.unique(xValidCDR3SeqOH, axis=0)), np.shape(np.unique(xTestCDR3SeqOH, axis=0)))
+
+print('Fold 5')
+
+xTrainEpitope, xValidEpitope, xTestEpitope, xTrainCDR3, xValidCDR3, xTestCDR3, xTrainEpitopeSeqOH, xValidEpitopeSeqOH, xTestEpitopeSeqOH, xTrainCDR3SeqOH, xValidCDR3SeqOH, xTestCDR3SeqOH, xTrainEpitopeSeqBert, xValidEpitopeSeqBert, xTestEpitopeSeqBert, xTrainCDR3SeqBert, xValidCDR3SeqBert, xTestCDR3SeqBert, yTrain, yValid, yTest, VTrain, VValid, VTest, JTrain, JValid, JTest, MHCATrain, MHCAValid, MHCATest = getFoldedData(5,6,channels)  
+np.savez('DatasetFold5', xTrainEpitope=xTrainEpitope, xValidEpitope=xValidEpitope, xTestEpitope=xTestEpitope, xTrainCDR3 =xTrainCDR3, xValidCDR3 =xValidCDR3, xTestCDR3 = xTestCDR3, xTrainEpitopeSeqOH = xTrainEpitopeSeqOH, xValidEpitopeSeqOH = xValidEpitopeSeqOH, xTestEpitopeSeqOH=xTestEpitopeSeqOH, xTrainCDR3SeqOH=xTrainCDR3SeqOH, xValidCDR3SeqOH=xValidCDR3SeqOH, xTestCDR3SeqOH=xTestCDR3SeqOH, xTrainEpitopeSeqBert=xTrainEpitopeSeqBert, xValidEpitopeSeqBert=xValidEpitopeSeqBert, xTestEpitopeSeqBert=xTestEpitopeSeqBert, xTrainCDR3SeqBert=xTrainCDR3SeqBert, xValidCDR3SeqBert = xValidCDR3SeqBert, xTestCDR3SeqBert = xTestCDR3SeqBert, yTrain = yTrain, yValid = yValid, yTest = yTest, VTrain = VTrain, VValid = VValid, VTest = VTest, JTrain = JTrain, JValid = JValid, JTest = JTest, MHCATrain = MHCATrain, MHCAValid = MHCAValid, MHCATest = MHCATest) 
+print('unique train valid test ', np.shape(np.unique(xTrainCDR3SeqOH, axis=0)), np.shape(np.unique(xValidCDR3SeqOH, axis=0)), np.shape(np.unique(xTestCDR3SeqOH, axis=0)))
+
+print('Fold 6')
+
+xTrainEpitope, xValidEpitope, xTestEpitope, xTrainCDR3, xValidCDR3, xTestCDR3, xTrainEpitopeSeqOH, xValidEpitopeSeqOH, xTestEpitopeSeqOH, xTrainCDR3SeqOH, xValidCDR3SeqOH, xTestCDR3SeqOH, xTrainEpitopeSeqBert, xValidEpitopeSeqBert, xTestEpitopeSeqBert, xTrainCDR3SeqBert, xValidCDR3SeqBert, xTestCDR3SeqBert, yTrain, yValid, yTest, VTrain, VValid, VTest, JTrain, JValid, JTest, MHCATrain, MHCAValid, MHCATest = getFoldedData(6,7,channels)  
+np.savez('DatasetFold6', xTrainEpitope=xTrainEpitope, xValidEpitope=xValidEpitope, xTestEpitope=xTestEpitope, xTrainCDR3 =xTrainCDR3, xValidCDR3 =xValidCDR3, xTestCDR3 = xTestCDR3, xTrainEpitopeSeqOH = xTrainEpitopeSeqOH, xValidEpitopeSeqOH = xValidEpitopeSeqOH, xTestEpitopeSeqOH=xTestEpitopeSeqOH, xTrainCDR3SeqOH=xTrainCDR3SeqOH, xValidCDR3SeqOH=xValidCDR3SeqOH, xTestCDR3SeqOH=xTestCDR3SeqOH, xTrainEpitopeSeqBert=xTrainEpitopeSeqBert, xValidEpitopeSeqBert=xValidEpitopeSeqBert, xTestEpitopeSeqBert=xTestEpitopeSeqBert, xTrainCDR3SeqBert=xTrainCDR3SeqBert, xValidCDR3SeqBert = xValidCDR3SeqBert, xTestCDR3SeqBert = xTestCDR3SeqBert, yTrain = yTrain, yValid = yValid, yTest = yTest, VTrain = VTrain, VValid = VValid, VTest = VTest, JTrain = JTrain, JValid = JValid, JTest = JTest, MHCATrain = MHCATrain, MHCAValid = MHCAValid, MHCATest = MHCATest) 
+print('unique train valid test ', np.shape(np.unique(xTrainCDR3SeqOH, axis=0)), np.shape(np.unique(xValidCDR3SeqOH, axis=0)), np.shape(np.unique(xTestCDR3SeqOH, axis=0)))
+
+print('Fold 7')
+
+xTrainEpitope, xValidEpitope, xTestEpitope, xTrainCDR3, xValidCDR3, xTestCDR3, xTrainEpitopeSeqOH, xValidEpitopeSeqOH, xTestEpitopeSeqOH, xTrainCDR3SeqOH, xValidCDR3SeqOH, xTestCDR3SeqOH, xTrainEpitopeSeqBert, xValidEpitopeSeqBert, xTestEpitopeSeqBert, xTrainCDR3SeqBert, xValidCDR3SeqBert, xTestCDR3SeqBert, yTrain, yValid, yTest, VTrain, VValid, VTest, JTrain, JValid, JTest, MHCATrain, MHCAValid, MHCATest = getFoldedData(7,8,channels)  
+np.savez('DatasetFold7', xTrainEpitope=xTrainEpitope, xValidEpitope=xValidEpitope, xTestEpitope=xTestEpitope, xTrainCDR3 =xTrainCDR3, xValidCDR3 =xValidCDR3, xTestCDR3 = xTestCDR3, xTrainEpitopeSeqOH = xTrainEpitopeSeqOH, xValidEpitopeSeqOH = xValidEpitopeSeqOH, xTestEpitopeSeqOH=xTestEpitopeSeqOH, xTrainCDR3SeqOH=xTrainCDR3SeqOH, xValidCDR3SeqOH=xValidCDR3SeqOH, xTestCDR3SeqOH=xTestCDR3SeqOH, xTrainEpitopeSeqBert=xTrainEpitopeSeqBert, xValidEpitopeSeqBert=xValidEpitopeSeqBert, xTestEpitopeSeqBert=xTestEpitopeSeqBert, xTrainCDR3SeqBert=xTrainCDR3SeqBert, xValidCDR3SeqBert = xValidCDR3SeqBert, xTestCDR3SeqBert = xTestCDR3SeqBert, yTrain = yTrain, yValid = yValid, yTest = yTest, VTrain = VTrain, VValid = VValid, VTest = VTest, JTrain = JTrain, JValid = JValid, JTest = JTest, MHCATrain = MHCATrain, MHCAValid = MHCAValid, MHCATest = MHCATest) 
+print('unique train valid test ', np.shape(np.unique(xTrainCDR3SeqOH, axis=0)), np.shape(np.unique(xValidCDR3SeqOH, axis=0)), np.shape(np.unique(xTestCDR3SeqOH, axis=0)))
+
+print('Fold 8')
+
+xTrainEpitope, xValidEpitope, xTestEpitope, xTrainCDR3, xValidCDR3, xTestCDR3, xTrainEpitopeSeqOH, xValidEpitopeSeqOH, xTestEpitopeSeqOH, xTrainCDR3SeqOH, xValidCDR3SeqOH, xTestCDR3SeqOH, xTrainEpitopeSeqBert, xValidEpitopeSeqBert, xTestEpitopeSeqBert, xTrainCDR3SeqBert, xValidCDR3SeqBert, xTestCDR3SeqBert, yTrain, yValid, yTest, VTrain, VValid, VTest, JTrain, JValid, JTest, MHCATrain, MHCAValid, MHCATest = getFoldedData(8,9,channels)  
+np.savez('DatasetFold8', xTrainEpitope=xTrainEpitope, xValidEpitope=xValidEpitope, xTestEpitope=xTestEpitope, xTrainCDR3 =xTrainCDR3, xValidCDR3 =xValidCDR3, xTestCDR3 = xTestCDR3, xTrainEpitopeSeqOH = xTrainEpitopeSeqOH, xValidEpitopeSeqOH = xValidEpitopeSeqOH, xTestEpitopeSeqOH=xTestEpitopeSeqOH, xTrainCDR3SeqOH=xTrainCDR3SeqOH, xValidCDR3SeqOH=xValidCDR3SeqOH, xTestCDR3SeqOH=xTestCDR3SeqOH, xTrainEpitopeSeqBert=xTrainEpitopeSeqBert, xValidEpitopeSeqBert=xValidEpitopeSeqBert, xTestEpitopeSeqBert=xTestEpitopeSeqBert, xTrainCDR3SeqBert=xTrainCDR3SeqBert, xValidCDR3SeqBert = xValidCDR3SeqBert, xTestCDR3SeqBert = xTestCDR3SeqBert, yTrain = yTrain, yValid = yValid, yTest = yTest, VTrain = VTrain, VValid = VValid, VTest = VTest, JTrain = JTrain, JValid = JValid, JTest = JTest, MHCATrain = MHCATrain, MHCAValid = MHCAValid, MHCATest = MHCATest) 
+print('unique train valid test ', np.shape(np.unique(xTrainCDR3SeqOH, axis=0)), np.shape(np.unique(xValidCDR3SeqOH, axis=0)), np.shape(np.unique(xTestCDR3SeqOH, axis=0)))
+
+print('Fold 9')
+
+xTrainEpitope, xValidEpitope, xTestEpitope, xTrainCDR3, xValidCDR3, xTestCDR3, xTrainEpitopeSeqOH, xValidEpitopeSeqOH, xTestEpitopeSeqOH, xTrainCDR3SeqOH, xValidCDR3SeqOH, xTestCDR3SeqOH, xTrainEpitopeSeqBert, xValidEpitopeSeqBert, xTestEpitopeSeqBert, xTrainCDR3SeqBert, xValidCDR3SeqBert, xTestCDR3SeqBert, yTrain, yValid, yTest, VTrain, VValid, VTest, JTrain, JValid, JTest, MHCATrain, MHCAValid, MHCATest = getFoldedData(9,0,channels)  
+np.savez('DatasetFold9', xTrainEpitope=xTrainEpitope, xValidEpitope=xValidEpitope, xTestEpitope=xTestEpitope, xTrainCDR3 =xTrainCDR3, xValidCDR3 =xValidCDR3, xTestCDR3 = xTestCDR3, xTrainEpitopeSeqOH = xTrainEpitopeSeqOH, xValidEpitopeSeqOH = xValidEpitopeSeqOH, xTestEpitopeSeqOH=xTestEpitopeSeqOH, xTrainCDR3SeqOH=xTrainCDR3SeqOH, xValidCDR3SeqOH=xValidCDR3SeqOH, xTestCDR3SeqOH=xTestCDR3SeqOH, xTrainEpitopeSeqBert=xTrainEpitopeSeqBert, xValidEpitopeSeqBert=xValidEpitopeSeqBert, xTestEpitopeSeqBert=xTestEpitopeSeqBert, xTrainCDR3SeqBert=xTrainCDR3SeqBert, xValidCDR3SeqBert = xValidCDR3SeqBert, xTestCDR3SeqBert = xTestCDR3SeqBert, yTrain = yTrain, yValid = yValid, yTest = yTest, VTrain = VTrain, VValid = VValid, VTest = VTest, JTrain = JTrain, JValid = JValid, JTest = JTest, MHCATrain = MHCATrain, MHCAValid = MHCAValid, MHCATest = MHCATest) 
+print('unique train valid test ', np.shape(np.unique(xTrainCDR3SeqOH, axis=0)), np.shape(np.unique(xValidCDR3SeqOH, axis=0)), np.shape(np.unique(xTestCDR3SeqOH, axis=0)))
+
+print('Fold 10')
+
+xTrainEpitope, xValidEpitope, xTestEpitope, xTrainCDR3, xValidCDR3, xTestCDR3, xTrainEpitopeSeqOH, xValidEpitopeSeqOH, xTestEpitopeSeqOH, xTrainCDR3SeqOH, xValidCDR3SeqOH, xTestCDR3SeqOH, xTrainEpitopeSeqBert, xValidEpitopeSeqBert, xTestEpitopeSeqBert, xTrainCDR3SeqBert, xValidCDR3SeqBert, xTestCDR3SeqBert, yTrain, yValid, yTest, VTrain, VValid, VTest, JTrain, JValid, JTest, MHCATrain, MHCAValid, MHCATest = getFoldedData(0,1,channels)  
+np.savez('DatasetFold10', xTrainEpitope=xTrainEpitope, xValidEpitope=xValidEpitope, xTestEpitope=xTestEpitope, xTrainCDR3 =xTrainCDR3, xValidCDR3 =xValidCDR3, xTestCDR3 = xTestCDR3, xTrainEpitopeSeqOH = xTrainEpitopeSeqOH, xValidEpitopeSeqOH = xValidEpitopeSeqOH, xTestEpitopeSeqOH=xTestEpitopeSeqOH, xTrainCDR3SeqOH=xTrainCDR3SeqOH, xValidCDR3SeqOH=xValidCDR3SeqOH, xTestCDR3SeqOH=xTestCDR3SeqOH, xTrainEpitopeSeqBert=xTrainEpitopeSeqBert, xValidEpitopeSeqBert=xValidEpitopeSeqBert, xTestEpitopeSeqBert=xTestEpitopeSeqBert, xTrainCDR3SeqBert=xTrainCDR3SeqBert, xValidCDR3SeqBert = xValidCDR3SeqBert, xTestCDR3SeqBert = xTestCDR3SeqBert, yTrain = yTrain, yValid = yValid, yTest = yTest, VTrain = VTrain, VValid = VValid, VTest = VTest, JTrain = JTrain, JValid = JValid, JTest = JTest, MHCATrain = MHCATrain, MHCAValid = MHCAValid, MHCATest = MHCATest) 
+print('unique train valid test ', np.shape(np.unique(xTrainCDR3SeqOH, axis=0)), np.shape(np.unique(xValidCDR3SeqOH, axis=0)), np.shape(np.unique(xTestCDR3SeqOH, axis=0)))
+
+print('Data Fold generation Complete')
