@@ -1,0 +1,594 @@
+import numpy as np
+import tensorflow as tf
+import math
+from tensorflow import keras
+from tensorflow.keras import backend as K
+from tensorflow.keras import layers
+from tensorflow.keras.layers import TextVectorization
+from tensorflow.keras.preprocessing.sequence import pad_sequences
+from keras.callbacks import ModelCheckpoint, EarlyStopping
+from tensorflow.keras.models import load_model
+import matplotlib.pyplot as plt
+from tensorflow.keras.utils import to_categorical
+from keras.layers import Dense, Dropout, GlobalAveragePooling1D, Flatten
+import pandas as pd
+from transformers import TFBertModel, BertTokenizer, BertConfig
+import re
+import torch
+import sklearn
+
+print("Self-supervised contrastive learnin model with hybrid loss using McPAS data")
+
+# Data visualization
+def plotModelAccLoss(grp, pltName):
+    # summarize history for accuracy
+    fig, (ax1, ax2) = plt.subplots(2, 1)
+    fig.suptitle("Encoder Seq Phy " + pltName)
+
+    ax1.plot(grp["p_acc"])
+    ax1.plot(grp["val_p_acc"])
+    # ax1.plot(grp['c_acc'])
+    ax1.set_xlabel("epoch")
+    ax1.set_ylabel("Accuracy")
+    ax1.set_ylim([0.5, 1])
+    ax1.legend(
+        ["train", "valid"], loc="upper left"
+    )
+    ax2.plot(grp["p_loss"])
+    ax2.plot(grp["val_p_loss"])
+    ax2.plot(grp["c_loss"])
+    ax2.plot(grp["t_loss"])
+
+
+    ax2.set_xlabel("epoch")
+    ax2.set_ylabel("Loss")
+    ax2.legend(
+        ["train", "valid", "c_Loss", "t_loss"],
+        loc="upper left",
+    )
+    ax2.set_ylim([0.4, 0.8])
+
+    plt.savefig(pltName)
+    plt.show()
+
+
+# Calculate Accuracy
+def calcAccuracy(fold, score1, ytestTruth):
+    thres = 0.5
+    pred1 = tf.greater(score1, thres)
+    correct1 = 0
+    for idx, val in enumerate(pred1):
+        if val == ytestTruth[idx]:
+            correct1 = correct1 + 1
+
+    acc1 = correct1 / (idx + 1)
+    print("fold", fold, idx, correct1, acc1)
+
+
+# Learning rate Scheduler
+def learningRateScheduler(epoch, lr):
+    if epoch < 10:
+        return lr
+    else:
+        return lr * tf.math.exp(-0.1)
+
+# Loading and saving Dataset
+print("Loading Dataset")
+DatasetVDJDBDATA = np.load("DatasetFold1.npz", allow_pickle=True)
+
+xTrainEpitopeSeqOH = DatasetVDJDBDATA["xTrainEpitopeSeqOH"].astype(np.float32)
+xTrainEpitopeSeqBert = DatasetVDJDBDATA["xTrainEpitopeSeqBert"].astype(np.float32)
+
+xTrainEpitope = DatasetVDJDBDATA["xTrainEpitope"]
+xTrainCDR3SeqOH = DatasetVDJDBDATA["xTrainCDR3SeqOH"].astype(np.float32)
+xTrainCDR3SeqBert = DatasetVDJDBDATA["xTrainCDR3SeqBert"].astype(np.float32)
+xTrainCDR3 = DatasetVDJDBDATA["xTrainCDR3"]
+yTrain = DatasetVDJDBDATA["yTrain"].astype(np.int32)
+xValidEpitopeSeqOH = DatasetVDJDBDATA["xValidEpitopeSeqOH"].astype(np.float32)
+xValidEpitopeSeqBert = DatasetVDJDBDATA["xValidEpitopeSeqBert"].astype(np.float32)
+xValidEpitope = DatasetVDJDBDATA["xValidEpitope"]
+xValidCDR3SeqOH = DatasetVDJDBDATA["xValidCDR3SeqOH"].astype(np.float32)
+xValidCDR3SeqBert = DatasetVDJDBDATA["xValidCDR3SeqBert"].astype(np.float32)
+xValidCDR3 = DatasetVDJDBDATA["xValidCDR3"]
+yValid = DatasetVDJDBDATA["yValid"].astype(np.int32)
+
+xTestEpitopeSeqOH = DatasetVDJDBDATA["xTestEpitopeSeqOH"].astype(np.float32)
+xTestEpitopeSeqBert = DatasetVDJDBDATA["xTestEpitopeSeqBert"].astype(np.float32)
+xTestEpitope = DatasetVDJDBDATA["xTestEpitope"]
+xTestCDR3SeqOH = DatasetVDJDBDATA["xTestCDR3SeqOH"].astype(np.float32)
+xTestCDR3SeqBert = DatasetVDJDBDATA["xTestCDR3SeqBert"].astype(np.float32)
+xTestCDR3 = DatasetVDJDBDATA["xTestCDR3"]
+yTest1 = DatasetVDJDBDATA["yTest"].astype(np.int32)
+
+VTrain = DatasetVDJDBDATA["VTrain"].astype(np.float32)
+VValid = DatasetVDJDBDATA["VValid"].astype(np.float32)
+VTest = DatasetVDJDBDATA["VTest"].astype(np.float32)
+JTrain = DatasetVDJDBDATA["JTrain"].astype(np.float32)
+JValid = DatasetVDJDBDATA["JValid"].astype(np.float32)
+JTest = DatasetVDJDBDATA["JTest"].astype(np.float32)
+MHCATrain = DatasetVDJDBDATA["MHCATrain"].astype(np.float32)
+MHCAValid = DatasetVDJDBDATA["MHCAValid"].astype(np.float32)
+MHCATest = DatasetVDJDBDATA["MHCATest"].astype(np.float32)
+
+print(np.shape(xTrainEpitopeSeqOH), np.shape(VTrain), np.shape(JTrain))
+
+
+#######Model 1######################
+class calcMask(tf.keras.layers.Layer):
+    def __init__(
+        self, repLen, epitope_Bert, cdr3_Bert, epLen, cdr3Len, noHeads, **kwargs
+    ):
+        super().__init__(**kwargs)
+        self.epitope_Bert = epitope_Bert
+        self.cdr3_Bert = cdr3_Bert
+        self.epLen = epLen
+        self.cdr3Len = cdr3Len
+
+        self.maskEp = tf.keras.layers.Masking(mask_value=0.0)(epitope_Bert)
+        self.maskCDR3 = tf.keras.layers.Masking(mask_value=0.0)(cdr3_Bert)
+        # self.maskEp = tf.keras.layers.Reshape((1,1,epLen), name = 'ReshapeEpMask')(self.maskEp[:,:,0])
+        # self.maskCDR3 = tf.keras.layers.Reshape((1,1,cdr3Len), name = 'ReshapeCDR3Mask')(self.maskCDR3[:,:,0])
+        self.maskEp = self.maskEp[:, :, 0:1]
+        self.maskCDR3 = self.maskCDR3[:, :, 0:1]
+
+        self.maskSelfEp = tf.keras.layers.Dot(axes=(2, 2))([self.maskEp, self.maskEp])
+        self.maskSelfCDR3 = tf.keras.layers.Dot(axes=(2, 2))(
+            [self.maskCDR3, self.maskCDR3]
+        )
+        self.maskEpCDR3 = tf.keras.layers.Dot(axes=(2, 2))([self.maskEp, self.maskCDR3])
+        self.maskCDR3Ep = tf.keras.layers.Dot(axes=(2, 2))([self.maskCDR3, self.maskEp])
+
+    def call(self):
+
+        return [self.maskSelfEp, self.maskSelfCDR3, self.maskEpCDR3, self.maskCDR3Ep]
+
+    def get_config(self):
+        config = super().get_config()
+        config.update(
+            {
+                "epitope_Bert": self.epitope_Bert,
+                "cdr3_Bert": self.cdr3_Bert,
+            }
+        )
+        return config
+
+
+class ContrastiveModel(tf.keras.Model):
+
+    def __init__(self, name="CLModel", **kwargs):
+        super().__init__(name=name, **kwargs)
+        self.masks = None
+
+        self.SupTemperature = SupTemperature
+        self.SelfSupTemperature = SelfSupTemperature
+
+        # ------------------ Encoder BERT
+        epitope_inputsBert = tf.keras.Input(
+            shape=(epLen, 1024), name="Epitope_inputsBert"
+        )
+        
+        cdr3_inputsBert = tf.keras.Input(shape=(cdr3Len, 1024), name="CDR3_inputsBert")
+       
+        cdr3_inputsV = tf.keras.Input(shape=(uniqueV), name="V")
+        cdr3_inputsJ = tf.keras.Input(shape=(uniqueJ), name="J")
+        epitope_inputsMHCA = tf.keras.Input(shape=(uniqueMHCA), name="MHCA")
+
+        reshapedV = tf.keras.layers.Permute((2, 1))(
+            tf.keras.layers.RepeatVector(32)(cdr3_inputsV)
+        )
+        reshapedJ = tf.keras.layers.Permute((2, 1))(
+            tf.keras.layers.RepeatVector(32)(cdr3_inputsJ)
+        )
+        reshapedMHCA = tf.keras.layers.Permute((2, 1))(
+            tf.keras.layers.RepeatVector(32)(epitope_inputsMHCA)
+        )
+
+        self.masks = calcMask(
+            21, epitope_inputsBert, cdr3_inputsBert, epLen, cdr3Len, noHeads=5
+        )
+
+        bilstmEp = tf.keras.layers.Bidirectional(
+            tf.keras.layers.LSTM(
+                16,
+                activation="relu",
+                dropout=0.0,
+                recurrent_dropout=0.0,
+                return_sequences=True,
+            )
+        )
+        bilstmCDR3 = tf.keras.layers.Bidirectional(
+            tf.keras.layers.LSTM(
+                16,
+                activation="relu",
+                dropout=0.0,
+                recurrent_dropout=0.0,
+                return_sequences=True,
+            )
+        )
+
+        epitope_Bert = bilstmEp(epitope_inputsBert, mask=self.masks.maskEp)
+        cdr3_Bert = bilstmCDR3(cdr3_inputsBert, mask=self.masks.maskCDR3)
+
+        cdr3_Bert = tf.keras.layers.Lambda(lambda x: x * 1.0)(cdr3_Bert)
+        epitope_Bert = tf.keras.layers.Lambda(lambda x: x * 1.0)(epitope_Bert)
+
+        mergedCDR3 = tf.keras.layers.concatenate(
+            [cdr3_Bert, reshapedV, reshapedJ], axis=1
+        )
+        mergedEp = tf.keras.layers.concatenate([epitope_Bert, reshapedMHCA], axis=1)
+
+        mergedCDR3 = tf.keras.layers.Bidirectional(
+            tf.keras.layers.LSTM(
+                16, activation="relu", dropout=0.01, return_sequences=True
+            ),
+            name="mergedCDR3",
+        )(mergedCDR3)
+        mergedEp = tf.keras.layers.Bidirectional(
+            tf.keras.layers.LSTM(
+                16, activation="relu", dropout=0.01, return_sequences=True
+            ),
+            name="mergeEpitope",
+        )(mergedEp)
+
+        merged = tf.keras.layers.concatenate(
+            [mergedCDR3, mergedEp], axis=1, name="EpitopeCDR3Merged"
+        )
+
+        out = tf.keras.layers.Bidirectional(
+            tf.keras.layers.LSTM(
+                16, activation="relu", dropout=0.01, return_sequences=True
+            ),
+            name="DenseMergedSequence",
+        )(merged)
+        out = tf.keras.layers.Flatten(name="FlattenOp")(out)
+        outBERT = tf.keras.layers.Dense(512, activation="relu", name="DenseTo512")(out)
+
+        self.EncoderModelBERT = tf.keras.Model(
+            inputs=[
+                epitope_inputsBert,
+                cdr3_inputsBert,
+                cdr3_inputsV,
+                cdr3_inputsJ,
+                epitope_inputsMHCA,
+            ],
+            outputs=outBERT,
+        )
+
+        # -----------------Encoder OH
+        epitope_inputsOH = tf.keras.Input(shape=(epLen, 21), name="Epitope_inputsOH")
+        epitope_inputsBert = tf.keras.Input(
+            shape=(epLen, 1024), name="Epitope_inputsBert"
+        )
+
+        cdr3_inputsOH = tf.keras.Input(shape=(cdr3Len, 21), name="CDR3_inputsOH")
+        cdr3_inputsBert = tf.keras.Input(shape=(cdr3Len, 1024), name="CDR3_inputsBert")
+
+        cdr3_inputsV = tf.keras.Input(shape=(uniqueV), name="V")
+        cdr3_inputsJ = tf.keras.Input(shape=(uniqueJ), name="J")
+        epitope_inputsMHCA = tf.keras.Input(shape=(uniqueMHCA), name="MHCA")
+
+        reshapedV = tf.keras.layers.Permute((2, 1))(
+            tf.keras.layers.RepeatVector(32)(cdr3_inputsV)
+        )
+        reshapedJ = tf.keras.layers.Permute((2, 1))(
+            tf.keras.layers.RepeatVector(32)(cdr3_inputsJ)
+        )
+        reshapedMHCA = tf.keras.layers.Permute((2, 1))(
+            tf.keras.layers.RepeatVector(32)(epitope_inputsMHCA)
+        )
+
+        self.masks = calcMask(
+            21, epitope_inputsBert, cdr3_inputsBert, epLen, cdr3Len, noHeads=5
+        )
+
+        bilstmEp = tf.keras.layers.Bidirectional(
+            tf.keras.layers.LSTM(
+                16,
+                activation="relu",
+                dropout=0.0,
+                recurrent_dropout=0.0,
+                return_sequences=True,
+            )
+        )
+        bilstmCDR3 = tf.keras.layers.Bidirectional(
+            tf.keras.layers.LSTM(
+                16,
+                activation="relu",
+                dropout=0.0,
+                recurrent_dropout=0.0,
+                return_sequences=True,
+            )
+        )
+
+        epitope_OH = bilstmEp(epitope_inputsOH, mask=self.masks.maskEp)
+        cdr3_OH = bilstmCDR3(cdr3_inputsOH, mask=self.masks.maskCDR3)
+
+        cdr3_OH = tf.keras.layers.Lambda(lambda x: x * 1.0)(cdr3_OH)
+        epitope_OH = tf.keras.layers.Lambda(lambda x: x * 1.0)(epitope_OH)
+
+        mergedCDR3 = tf.keras.layers.concatenate(
+            [cdr3_OH, reshapedV, reshapedJ], axis=1
+        )
+        mergedEp = tf.keras.layers.concatenate([epitope_OH, reshapedMHCA], axis=1)
+
+        mergedCDR3 = tf.keras.layers.Bidirectional(
+            tf.keras.layers.LSTM(
+                16, activation="relu", dropout=0.01, return_sequences=True
+            ),
+            name="mergedCDR3",
+        )(mergedCDR3)
+
+        mergedEp = tf.keras.layers.Bidirectional(
+            tf.keras.layers.LSTM(
+                16, activation="relu", dropout=0.01, return_sequences=True
+            ),
+            name="mergeEpitope",
+        )(mergedEp)
+
+        merged = tf.keras.layers.concatenate(
+            [mergedCDR3, mergedEp], axis=1, name="EpitopeCDR3Merged"
+        )
+
+        out = tf.keras.layers.Bidirectional(
+            tf.keras.layers.LSTM(
+                16, activation="relu", dropout=0.01, return_sequences=True
+            ),
+            name="DenseMergedSequence",
+        )(merged)
+
+        out = tf.keras.layers.Flatten(name="FlattenOp")(out)
+        outOH = tf.keras.layers.Dense(512, activation="relu", name="DenseTo512")(out)
+
+        self.EncoderModelOH = tf.keras.Model(
+            inputs=[
+                epitope_inputsOH,
+                epitope_inputsBert,
+                cdr3_inputsOH,
+                cdr3_inputsBert,
+                cdr3_inputsV,
+                cdr3_inputsJ,
+                epitope_inputsMHCA,
+            ],
+            outputs=outOH,
+        )
+
+        ConcInputOH = tf.keras.Input(shape=(512,), name="InputOH")
+        ConcInputBERT = tf.keras.Input(shape=(512,), name="InputBERT")
+        merged = tf.keras.layers.concatenate([ConcInputOH, ConcInputBERT], axis=1)        
+        self.ConcView = tf.keras.Model(inputs=[ConcInputOH, ConcInputBERT], outputs=merged)
+
+
+
+        probeInput = tf.keras.Input(shape=(1024,), name="Input")
+
+        mergedLP = tf.keras.layers.Dense(128, activation="relu", name="DenseTo128")(probeInput)
+        mergedLP = tf.keras.layers.BatchNormalization()(mergedLP)
+
+        mergedLP = tf.keras.layers.Dropout(0.1, name="Dropout10percent")(mergedLP)
+
+        prediction = tf.keras.layers.Dense(
+            1, activation="sigmoid", name="InteractionOutputLayer"
+        )(mergedLP)
+        self.linear_probe = tf.keras.Model(inputs=probeInput, outputs=prediction)
+
+        self.projection_head = tf.keras.Sequential(
+            [
+                tf.keras.Input(shape=(512,)),
+                tf.keras.layers.Dense(64, activation="relu"),
+            ],
+            name="projection_head",
+        )
+
+    def compile(self, optimizer, **kwargs):
+        super().compile(**kwargs)
+        self.optimizer = optimizer
+
+        # self.contrastive_loss will be defined as a method
+        self.probe_loss = tf.keras.losses.BinaryCrossentropy()
+
+        self.contrastive_loss_tracker = tf.keras.metrics.Mean(name="c_loss")
+        self.contrastive_accuracy = tf.keras.metrics.SparseCategoricalAccuracy(
+            name="c_acc"
+        )
+        self.CL_Sup_loss_tracker = tf.keras.metrics.Mean(name="CL_SUP_loss")
+
+        self.probe_loss_tracker = tf.keras.metrics.Mean(name="p_loss")
+        self.probe_accuracy = tf.keras.metrics.BinaryAccuracy(name="p_acc")
+        self.total_loss_tracker = tf.keras.metrics.Mean(name="t_loss")
+
+
+    @property
+    def metrics(self):
+        return [
+            self.contrastive_loss_tracker,
+            self.contrastive_accuracy,           
+            self.probe_loss_tracker,
+            self.probe_accuracy,
+            self.total_loss_tracker,
+        ]
+
+
+    def contrastive_loss(self, embedding1, embedding2):
+        """
+        Contrastive loss in TensorFlow using cosine similarity.
+        embedding1 and embedding2: [batch_size, embedding_dim]
+        """
+        batch_size = tf.shape(embedding1)[0]
+
+        # Normalize embeddings
+        embedding1 = tf.nn.l2_normalize(embedding1, axis=1)
+        embedding2 = tf.nn.l2_normalize(embedding2, axis=1)
+
+        # Concatenate embeddings: [2N, D]
+        embeddings = tf.concat([embedding1, embedding2], axis=0)
+
+        # Compute cosine similarity matrix: [2N, 2N]
+        similarity_matrix = tf.matmul(embeddings, embeddings, transpose_b=True) /SelfSupTemperature
+
+        # Mask self-similarity
+        # Masking diagonal
+        large_negative = tf.constant(-1e9, dtype=similarity_matrix.dtype)
+        mask = tf.eye(2 * batch_size, dtype=similarity_matrix.dtype)
+        similarity_matrix = similarity_matrix + (mask * large_negative)
+
+        # Create labels: positive index for each row is its pair
+        positives = tf.concat([
+            tf.range(batch_size, 2 * batch_size),
+            tf.range(batch_size)
+        ], axis=0)
+        
+        self.contrastive_accuracy.update_state(positives, similarity_matrix)
+        # Compute contrastive loss
+        loss = tf.keras.losses.sparse_categorical_crossentropy(
+            positives, similarity_matrix, from_logits=True
+        )
+
+        return tf.reduce_mean(loss)
+
+    def call(self, inputList, training = False, **kwargs):
+
+        (epitope_inputsOH, epitope_inputsBERT, cdr3_inputsOH, cdr3_inputsBERT, cdr3_inputsV, cdr3_inputsJ, epitope_inputsMHCA) = inputList
+
+        features_BERT = self.EncoderModelBERT([epitope_inputsBERT, cdr3_inputsBERT, cdr3_inputsV, cdr3_inputsJ, epitope_inputsMHCA], training = training)
+        projections_BERT = self.projection_head(features_BERT, training = training)
+        # predictionBERT = self.linear_probe(features_BERT, training=training)
+
+        features_OH = self.EncoderModelOH([epitope_inputsOH, epitope_inputsBERT, cdr3_inputsOH, cdr3_inputsBERT, cdr3_inputsV, cdr3_inputsJ, epitope_inputsMHCA], training = training)
+        projections_OH = self.projection_head(features_OH, training = training)
+        concated = self.ConcView([features_OH, features_BERT])
+        prediction = self.linear_probe(concated, training=training)
+
+        return projections_BERT, projections_OH, concated, prediction
+
+    def train_step(self, inputList):
+
+        (epitope_inputsOH, epitope_inputsBERT, cdr3_inputsOH, cdr3_inputsBERT, cdr3_inputsV, cdr3_inputsJ, epitope_inputsMHCA), interaction = inputList
+
+        with tf.GradientTape() as tape:
+            projections_BERT, projections_OH, concated, prediction = self([epitope_inputsOH, epitope_inputsBERT, cdr3_inputsOH, cdr3_inputsBERT, cdr3_inputsV, cdr3_inputsJ, epitope_inputsMHCA], training = True)
+
+            contrastive_loss = self.contrastive_loss(projections_BERT, projections_OH)            
+
+            probe_loss = self.probe_loss(interaction, prediction)
+
+            cumulative_loss = alpha * contrastive_loss + (1-alpha) * probe_loss
+
+        trainable_vars = self.EncoderModelBERT.trainable_weights + self.EncoderModelOH.trainable_weights + self.projection_head.trainable_weights + self.linear_probe.trainable_weights
+
+        gradients = tape.gradient(cumulative_loss,trainable_vars)
+        self.optimizer.apply_gradients(zip(gradients,trainable_vars))
+        
+        self.contrastive_loss_tracker.update_state(contrastive_loss)
+        
+
+        # Apply gradients
+        self.probe_loss_tracker.update_state(probe_loss)
+        self.probe_accuracy.update_state(interaction, prediction)
+        self.total_loss_tracker.update_state(cumulative_loss)
+
+        return {m.name: m.result() for m in self.metrics}
+
+
+    def test_step(self, validData):
+        (epitope_inputsOH, epitope_inputsBERT, cdr3_inputsOH, cdr3_inputsBERT, cdr3_inputsV, cdr3_inputsJ, epitope_inputsMHCA), interaction = validData
+
+        # For testing the components are used with a training=False flag
+        features_BERT, features_OH, concated, prediction = self([epitope_inputsOH, epitope_inputsBERT, cdr3_inputsOH, cdr3_inputsBERT, cdr3_inputsV, cdr3_inputsJ, epitope_inputsMHCA], training   = False)
+
+        probe_loss = self.probe_loss(interaction, prediction)
+
+        self.probe_loss_tracker.update_state(probe_loss)
+        self.probe_accuracy.update_state(interaction, prediction)
+
+        # Only the probe metrics are logged at test time
+        return {m.name: m.result() for m in self.metrics[2:]}
+
+###########################Epoch ############
+epochs = 80  # This should be at least 30 for convergence
+channels = [0, 1, 2, 3, 4, 5, 6, 7, 8]
+epLen = 13
+cdr3Len = 20
+oneHotLen = 21
+uniqueV = 256
+uniqueJ = 71
+uniqueMHCA = 59
+
+batch_size = 1024
+
+checkpointBERT = ModelCheckpoint(
+    "checkpointsM1/fold1.h5",
+    monitor="val_p_acc",
+    verbose=0,
+    save_best_only=True,
+    save_weights_only=True,
+    mode="max",
+)
+early = EarlyStopping(
+    monitor="val_p_acc", patience=40, mode="max", restore_best_weights=True, verbose=2
+)
+learningRate = tf.keras.callbacks.LearningRateScheduler(learningRateScheduler)
+
+
+######################################
+alpha = 0.01
+SelfSupTemperature = 0.05
+
+######################################
+
+
+FullModel = ContrastiveModel()
+FullModel.compile(
+    optimizer=tf.keras.optimizers.Adam(learning_rate=0.0001),
+)
+FullModel_history = FullModel.fit(
+    [
+        xTrainEpitopeSeqOH,
+        xTrainEpitopeSeqBert,
+        xTrainCDR3SeqOH,
+        xTrainCDR3SeqBert,
+        VTrain,
+        JTrain,
+        MHCATrain,
+    ],
+    yTrain,
+    epochs=100,
+    verbose=2,
+    validation_data=(
+        [
+            xValidEpitopeSeqOH,
+            xValidEpitopeSeqBert,
+            xValidCDR3SeqOH,
+            xValidCDR3SeqBert,
+            VValid,
+            JValid,
+            MHCAValid,
+        ],
+        yValid,
+    ),
+    callbacks=[early, checkpointBERT, learningRate],
+    batch_size=batch_size,
+)
+
+# FullModel.summary()
+_,_,_, score = FullModel.predict(
+    [
+        xTestEpitopeSeqOH,
+        xTestEpitopeSeqBert,
+        xTestCDR3SeqOH,
+        xTestCDR3SeqBert,
+        VTest,
+        JTest,
+        MHCATest,
+    ],
+    verbose=0,
+)
+
+calcAccuracy("BERT ", score, yTest1)
+
+#plotModelAccLoss(FullModel_history.history, "Model1Fold10.png")
+np.savez(
+    "Model1A0Fold1",
+    yTest=yTest1,
+    score=score,
+    hist=FullModel_history.history,
+)
